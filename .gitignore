@@ -49,7 +49,13 @@ access.log
 public/css/user.css
 public/error/
 /plugins/
-/data
+/data/*
+!/data/default-user/
+/data/default-user/*
+!/data/default-user/extensions/
+!/data/default-user/characters/
+/data/default-user/characters/*
+!/data/default-user/characters/山鲁佐德.png
 /default/scaffold
 public/scripts/extensions/third-party
 /certs
@@ -59,3 +65,4 @@ public/scripts/extensions/third-party
 yarn.lock
 *.code-workspace
 test-results/
+refs/

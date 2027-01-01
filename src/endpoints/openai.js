@@ -793,6 +793,37 @@ custom.post('/generate-voice', async (request, response) => {
     }
 });
 
+custom.get('/voices', async (request, response) => {
+    try {
+        const providerEndpoint = String(request.query.provider_endpoint || '').trim();
+        if (!providerEndpoint) {
+            return response.sendStatus(400);
+        }
+        const base = providerEndpoint.replace(/\/audio\/speech\/?$/, '').replace(/\/+$/, '');
+        const language = String(request.query.language || '').trim();
+        // 候选顺序：带语言的 /voices（Azure 系按语言过滤）→ OpenAI 兼容的 /audio/voices
+        const candidates = [];
+        if (language) {
+            candidates.push(`${base}/voices?language=${encodeURIComponent(language)}`);
+        }
+        candidates.push(`${base}/audio/voices`);
+        for (const url of candidates) {
+            try {
+                const result = await fetch(url);
+                if (!result.ok) continue;
+                const json = await result.json();
+                const list = json && (json.voices || json.data);
+                if (Array.isArray(list) && list.length) return response.json(json);
+            } catch (_) { /* 试下一个候选 */ }
+        }
+        console.warn('OpenAI-compatible voices fetch failed for', base);
+        return response.status(502).json({ error: 'no voices endpoint' });
+    } catch (error) {
+        console.error('OpenAI-compatible voices failed', error);
+        response.status(500).json({ error: String(error && error.message ? error.message : error) });
+    }
+});
+
 router.use('/custom', custom);
 
 /**

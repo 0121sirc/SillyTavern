@@ -1,0 +1,14 @@
+{
+  "display_name": "文件工具 · File Tools",
+  "loading_order": 63,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "author": "kg",
+  "version": "1.0.0",
+  "homePage": "",
+  "license": "MIT",
+  "hooks": {
+    "activate": "init"
+  }
+}
