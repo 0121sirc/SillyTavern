@@ -327,6 +327,12 @@ function buildUI() {
 
   // 事件
   fab.addEventListener('click', openOverlay);
+  // 首个手势唤醒 AudioContext：避免朗读开始时 context 还挂着、排期后冻在冻结时钟上
+  // click 也挂：合成/脚本触发的 click 不发 pointerdown
+  const warmAudioCtx = () => { try { const a = breezeAudioCtx(); if (a.resume) a.resume().catch(() => {}); } catch (_) { /* ignore */ } };
+  document.addEventListener('pointerdown', warmAudioCtx, true);
+  document.addEventListener('click', warmAudioCtx, true);
+  document.addEventListener('keydown', warmAudioCtx, true);
   overlay.querySelector('#trv-call-min').addEventListener('click', closeOverlay);
   overlay.querySelector('#trv-pc-cancel').addEventListener('click', closeOverlay);
   overlay.querySelector('#trv-pc-start').addEventListener('click', startCall);
@@ -1070,6 +1076,7 @@ function onGenerationStarted() {
 }
 function onGenerationEnded() {
   if (!st.callActive || !st.awaitingReply) return;
+  console.debug(LOG, 'ended', { flag: st.toolLoopFlag });
   clearTimeout(st.endTimer);
   st.endTimer = setTimeout(() => {
     if (!st.callActive || !st.awaitingReply) return;
@@ -1092,6 +1099,7 @@ function onGenerationEnded() {
 
 /** 封口朗读流：排空后收尾；流已不在则走错误分支 */
 function sealSpeechStream() {
+  console.debug(LOG, 'seal');
   const s = st.stream;
   if (s && !s.done && s.token === st.speakToken) {
     s.finished = true;
@@ -1644,8 +1652,21 @@ const NORM_GAIN_MIN = 0.3;     // 增益限幅：安静句不放大底噪
 const NORM_GAIN_MAX = 3.0;
 const openaiPlayback = { end: 0, sources: new Set() };
 
-/** fetch 合成一句 → WebAudio 解码 → 裁掉头尾静音 + 响度归一化 → AudioBuffer */
+/** fetch 合成一句 → WebAudio 解码 → 裁掉头尾静音 + 响度归一化 → AudioBuffer；瞬时失败自动重试 */
 async function synthOpenaiPrepared(text) {
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await synthOpenaiPreparedOnce(text);
+    } catch (e) {
+      lastErr = e;
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+async function synthOpenaiPreparedOnce(text) {
   const ext = getCtx() || ctx;
   const url = String(settings.openaiTtsUrl || DEFAULTS.openaiTtsUrl).trim() || DEFAULTS.openaiTtsUrl;
   const voice = String(settings.openaiTtsVoice || DEFAULTS.openaiTtsVoice).trim() || DEFAULTS.openaiTtsVoice;
@@ -1721,7 +1742,7 @@ function ctxRunning(actx) {
   return new Promise((resolve) => {
     const t0 = Date.now();
     const poll = () => {
-      if (actx.state === 'running' || Date.now() - t0 > 700) { resolve(); return; }
+      if (actx.state === 'running' || Date.now() - t0 > 2500) { resolve(); return; }
       setTimeout(poll, 60);
     };
     poll();
@@ -1743,6 +1764,7 @@ function playVoiceBuffer(buf, token) {
       openaiPlayback.end = startAt + buf.duration;
       let done = false;
       let guard = 0;
+      let wakeTries = 0;
       const finish = (r) => {
         if (done) return;
         done = true;
@@ -1750,8 +1772,23 @@ function playVoiceBuffer(buf, token) {
         openaiPlayback.sources.delete(src);
         resolve(token === st.speakToken ? r : 'cancelled');
       };
-      guard = setTimeout(() => finish('timeout'), Math.min(180000, buf.duration * 1000 + 8000));
+      // ctx 挂起时 currentTime 冻结 → onended 不来；超时先当冻结误诊：唤醒重计，而非直接判失败
+      const armGuard = () => {
+        clearTimeout(guard);
+        guard = setTimeout(() => {
+          if (actx.state !== 'running' && wakeTries < 4) {
+            wakeTries++;
+            try { if (actx.resume) actx.resume().catch(() => {}); } catch (_) { /* ignore */ }
+            console.debug(LOG, 'guard wake', { tries: wakeTries, ctx: actx.state });
+            setTimeout(armGuard, 250);
+            return;
+          }
+          finish('timeout');
+        }, Math.min(180000, buf.duration * 1000 + 8000));
+      };
+      armGuard();
       src.onended = () => finish('done');
+      if (actx.state !== 'running') console.debug(LOG, 'TTS schedule on frozen ctx', { dur: Math.round(buf.duration * 10) / 10, ctx: actx.state });
       try { src.start(startAt); } catch (e) { finish('error:' + (e && e.message ? e.message : String(e))); }
     });
   });
